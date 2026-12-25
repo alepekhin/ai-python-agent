@@ -12,12 +12,27 @@ sent back on the next request in the `X-Session-Id` header, so the server keeps
 the conversation history — every message continues the same dialogue until you
 press **Clear**.
 
-The prompt can be typed or dictated: the **Voice** button records the
-microphone and sends the WAV to the server's `/transcribe` endpoint, and the
-returned transcript lands in the prompt box (edit it before sending if needed).
-Every reply is also read out loud by the Android text-to-speech engine, in
-Russian or English depending on the script of the reply; uncheck **Speak** to
-mute it.
+The prompt can be typed or dictated. While the app is open and idle, it also
+listens hands-free: the first spoken word starts a recording on its own and is
+omitted from the prompt, so you can say a trigger word (e.g. "Привет") and then
+the request without touching the phone. The watcher uses the same room-adaptive
+speech detector as the recorder and stops while a recording, transcription or
+reply is in progress, so the phone does not wake up on its own voice. It is
+active only while the app is in the foreground, which means Android shows the
+microphone indicator whenever the app is open.
+
+The **Voice** button works as before: it records the microphone using Android's
+`VOICE_RECOGNITION` input (16 kHz mono WAV, with a high-pass filter to remove
+rumble) and keeps every word from the first one — the speech detector only
+decides when a 3-second pause ends it and where to trim the closing silence, so
+speaking right after tapping **Voice** or talking softly in a noisy room does
+not cut off words before the model hears them. On that pause the WAV is sent to
+the server's `/transcribe` endpoint and then the transcript to `/chat`, so the
+reply arrives without touching the phone. Pressing **Voice** again stops the
+recording early and only fills the prompt box with the transcript (edit it
+before sending if needed). Every reply is also read out loud by the Android
+text-to-speech engine, in Russian or English depending on the script of the
+reply; uncheck **Speak** to mute it.
 
 - One screen: a server URL, a multiline box for the text, image attach/remove,
   and the response.
@@ -36,7 +51,7 @@ app/src/main/
 │   ├── ServerConfig.kt                   # loads server.json, saves the URL override
 │   ├── HttpPoster.kt                     # the POST request and the reply/session parsing
 │   ├── Speaker.kt                        # reads replies out loud with the TTS engine
-│   └── VoiceRecorder.kt                  # records the mic into a 16 kHz WAV
+│   └── VoiceRecorder.kt                  # watches for the first word and records a 16 kHz WAV
 ├── res/layout/activity_main.xml
 └── AndroidManifest.xml                   # INTERNET + RECORD_AUDIO, cleartext HTTP
 ```
@@ -165,8 +180,9 @@ export PATH=$ANDROID_SDK_ROOT/platform-tools:$PATH
 5. In the app, set the server URL to the PC's LAN address, press **Save**, type
    (or dictate with **Voice**) a message, optionally attach a picture with
    **Image**, and press **Send**. The reply appears below; errors (server down,
-   timeout, bad URL) are shown in the response area. The first time **Voice** is
-   used, the app asks for the microphone permission.
+   timeout, bad URL) are shown in the response area. On the first launch the
+   app asks for the microphone permission so it can wake on the first spoken
+   word; **Voice** asks for it too if it was denied.
 
 ### Run in an emulator (terminal)
 

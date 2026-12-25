@@ -2,6 +2,7 @@ package com.example.httpposter
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 
 /**
@@ -20,10 +21,32 @@ class Speaker(context: Context) {
     private var failed = false
     private var pending: String? = null
 
+    /** Whether an utterance is being spoken right now. */
+    @Volatile var isSpeaking: Boolean = false
+        private set
+
+    /** Notified when speech starts or ends, so the mic can stay quiet meanwhile. */
+    var onSpeakingChanged: ((Boolean) -> Unit)? = null
+
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 ready = true
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        setSpeaking(true)
+                    }
+
+                    @Suppress("DEPRECATION")
+                    override fun onDone(utteranceId: String?) {
+                        setSpeaking(false)
+                    }
+
+                    @Deprecated("Kept for Android versions before API 31", level = DeprecationLevel.HIDDEN)
+                    override fun onError(utteranceId: String?) {
+                        setSpeaking(false)
+                    }
+                })
                 pending?.let { text ->
                     pending = null
                     say(text)
@@ -55,6 +78,7 @@ class Speaker(context: Context) {
     /** Stop the current utterance, if any. */
     fun stop() {
         pending = null
+        setSpeaking(false)
         if (!ready) return
         try {
             tts?.stop()
@@ -67,6 +91,7 @@ class Speaker(context: Context) {
     fun shutdown() {
         pending = null
         ready = false
+        setSpeaking(false)
         try {
             tts?.stop()
             tts?.shutdown()
@@ -74,6 +99,13 @@ class Speaker(context: Context) {
             // Already released.
         }
         tts = null
+        onSpeakingChanged = null
+    }
+
+    private fun setSpeaking(speaking: Boolean) {
+        if (isSpeaking == speaking) return
+        isSpeaking = speaking
+        onSpeakingChanged?.invoke(speaking)
     }
 
     private fun say(text: String) {

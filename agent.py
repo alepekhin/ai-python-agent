@@ -362,6 +362,7 @@ HELP_TEXT: str = """Commands:
   /s - toggle voice output (on by default)
   /v - record voice prompt
   /f <path> - insert a file's contents into the prompt
+  /o <path> - write every reply to a file (/o alone stops)
   /e - next prompts English -> answer Russian
   /r - next prompts Russian -> answer English
   /? - show this help
@@ -373,6 +374,14 @@ FILE_COMMAND: str = "/f"
 # FILE_COMMAND typed as a word of its own, anywhere in the prompt.
 FILE_COMMAND_RE: re.Pattern[str] = re.compile(
     rf"(?<!\S){re.escape(FILE_COMMAND)}(?=\s|$)"
+)
+
+# OUTPUT_COMMAND names a file that every following assistant answer is appended
+# to, so a dialog need not be copied out of the terminal by hand. Like /f, its
+# path is confined to READ_ROOTS; /o with no path stops writing replies.
+OUTPUT_COMMAND: str = "/o"
+OUTPUT_COMMAND_RE: re.Pattern[str] = re.compile(
+    rf"^{re.escape(OUTPUT_COMMAND)}(?:\s+(.*))?$"
 )
 
 VOICE_COMMAND: str = "/v"  # type the prompt instead of typing it
@@ -1035,6 +1044,65 @@ def take_file_path(rest: str) -> tuple[str, str]:
     return path, rest[len(path) :]
 
 
+def reply_output_path(argument: str) -> Path | None:
+    """Choose the file the assistant's answers will be written to.
+
+    The path is resolved like the path of FILE_COMMAND (see resolve_read_path),
+    so replies can only be written inside READ_ROOTS, the working directory by
+    default. An existing binary file is refused: appending text to it would
+    only spoil it. A missing file is fine; it is created at the first answer.
+
+    Args:
+        argument: the path typed after OUTPUT_COMMAND, possibly quoted.
+
+    Returns:
+        The resolved file to append answers to, or None when the command has
+        no path or the path cannot be used (the reason is printed).
+    """
+    path = argument.strip().strip("\"'")
+    if not path:
+        print(
+            f"Usage: {OUTPUT_COMMAND} <path> - write every assistant reply to"
+            + f" that file ({OUTPUT_COMMAND} alone stops writing)"
+        )
+        return None
+    target, reason = resolve_read_path(path)
+    if target is None:
+        print(f"Cannot write replies to {path}: {reason}")
+        return None
+    if target.exists() and is_binary(target):
+        print(f"Cannot write replies to {path}: it is a binary file")
+        return None
+    if not target.parent.is_dir():
+        print(f"Cannot write replies to {path}: no such directory {target.parent}")
+        return None
+    return target
+
+
+def append_reply(target: Path, reply: str) -> None:
+    """Append one assistant answer to the file named by OUTPUT_COMMAND.
+
+    A blank line goes between answers, so one multi-line answer still reads as
+    one block, and a file that already holds something is kept as it is. A
+    write that fails is reported but never breaks the dialog: printing and
+    speaking the answer go on as usual.
+
+    Args:
+        target: the file chosen by reply_output_path().
+        reply: the answer just returned by the model.
+
+    Returns:
+        None
+    """
+    try:
+        size = target.stat().st_size if target.exists() else 0
+        separator = "\n" if size else ""
+        with target.open("a", encoding="utf-8") as handle:
+            _ = handle.write(f"{separator}{reply}\n")
+    except OSError as e:
+        print(f"Error: cannot write the reply to {target}: {e.strerror or e}")
+
+
 def expand_file_commands(line: str) -> str:
     """Replace every FILE_COMMAND in a prompt with the contents of its file.
 
@@ -1359,7 +1427,13 @@ def remember_prompt(line: str) -> None:
     if readline is None:
         return
     stripped = line.strip()
-    if not stripped or stripped == "/q" or stripped == HELP_COMMAND or stripped == SPEAK_COMMAND:
+    if (
+        not stripped
+        or stripped == "/q"
+        or stripped == HELP_COMMAND
+        or stripped == SPEAK_COMMAND
+        or OUTPUT_COMMAND_RE.match(stripped)
+    ):
         return
     length = readline.get_current_history_length()
     if not length or readline.get_history_item(length) != line:
@@ -1971,7 +2045,9 @@ def main() -> None:
     records it from the microphone, has the model transcribe the recording and
     sends the transcript as the prompt. Typing /f <path> puts the contents of
     that file into the prompt where the command is, so the file can be the
-    whole prompt or a part of it. Spoken replies are on
+    whole prompt or a part of it. Typing /o <path> appends every answer that
+    follows to that file, inside the read roots, until /o is typed alone.
+    Spoken replies are on
     from the start: every answer is read out loud with Piper in addition to
     being printed, and typing /s mutes and unmutes them. Typing /e sends
     TRANSLATE_PROMPT to the model, which then answers the English prompts to
@@ -1993,6 +2069,7 @@ def main() -> None:
     messages: list[Message] = [
         {"role": "system", "content": system_prompt()},
     ]
+    output_file: Path | None = None  # /o names the file replies are appended to
     print(f"AI agent — using model: {MODEL}")
     print(f"Type {VOICE_COMMAND} to speak your prompt, or {HELP_COMMAND} for help.")
     print("Press Enter with an empty prompt to exit.\n")
@@ -2035,6 +2112,23 @@ def main() -> None:
                     print()
                 continue
 
+            # Reply output: /o <path> appends every answer from now on to the
+            # named file, inside READ_ROOTS. /o alone stops writing, and a
+            # path that cannot be used leaves the previous file in place.
+            output_match = OUTPUT_COMMAND_RE.match(stripped)
+            if output_match is not None:
+                argument, _ = take_file_path(output_match.group(1) or "")
+                target = reply_output_path(argument)
+                if target is not None:
+                    output_file = target
+                    print(f"Writing replies to {target}.\n")
+                elif not argument:
+                    output_file = None
+                    print("Writing replies to a file off.\n")
+                else:
+                    print()
+                continue
+
             # File prompts: put the contents of every file named after /f into
             # the prompt, so a whole report can be sent, or a question can be
             # asked about it, or several files can be compared at once
@@ -2064,6 +2158,11 @@ def main() -> None:
             # print(messages)
 
             print(f"Assistant: {reply}\n")
+
+            # Keep the answer in a file when /o named one; printing comes
+            # first, and a failed write must not interrupt the dialog.
+            if output_file is not None:
+                append_reply(output_file, reply)
 
             # Read the reply out loud when voice output is on; a TTS problem is
             # reported and mutes the voice, but never breaks the dialog, and

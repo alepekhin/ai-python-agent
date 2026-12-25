@@ -1025,6 +1025,72 @@ class AgentTTYTest(unittest.TestCase):
         self.assertNotIn("JPEGBYTES", output)
         self.assertEqual(FakeOllamaHandler.payloads, [])
 
+    def test_output_command_writes_every_reply_to_the_file(self) -> None:
+        name = "replies.txt"
+        path = Path(self.tmpdir.name) / name
+        output = self._run_agent(
+            [f"{agent.OUTPUT_COMMAND} {name}", "one", "two", ""],
+            responses=["FIRST", "SECOND"],
+        )
+        self.assertIn(f"Writing replies to {path}", output)
+        self.assertEqual(path.read_text(encoding="utf-8"), "FIRST\n\nSECOND\n")
+        # The command itself is handled here, never sent to the model.
+        self.assertEqual(self._last_user_prompts(), ["one", "two"])
+
+    def test_output_command_appends_to_an_existing_file(self) -> None:
+        path = Path(self.tmpdir.name) / "replies.txt"
+        _ = path.write_text("OLD\n", encoding="utf-8")
+        _ = self._run_agent(
+            [f"{agent.OUTPUT_COMMAND} replies.txt", "hello", ""],
+            responses=["FIRST"],
+        )
+        self.assertEqual(path.read_text(encoding="utf-8"), "OLD\n\nFIRST\n")
+
+    def test_output_command_reads_a_quoted_path_with_spaces(self) -> None:
+        name = "my replies.txt"
+        path = Path(self.tmpdir.name) / name
+        _ = self._run_agent(
+            [f'{agent.OUTPUT_COMMAND} "{name}"', "hello", ""],
+            responses=["FIRST"],
+        )
+        self.assertEqual(path.read_text(encoding="utf-8"), "FIRST\n")
+
+    def test_output_command_without_a_path_stops_writing(self) -> None:
+        path = Path(self.tmpdir.name) / "replies.txt"
+        output = self._run_agent(
+            [
+                f"{agent.OUTPUT_COMMAND} replies.txt",
+                "one",
+                agent.OUTPUT_COMMAND,
+                "two",
+                "",
+            ],
+            responses=["FIRST", "SECOND"],
+        )
+        self.assertIn("Usage:", output)
+        self.assertIn("Writing replies to a file off.", output)
+        self.assertEqual(path.read_text(encoding="utf-8"), "FIRST\n")
+        self.assertEqual(self._last_user_prompts(), ["one", "two"])
+
+    def test_output_command_refuses_a_path_outside_the_read_roots(self) -> None:
+        secret = Path(self.tmpdir.name).parent / "replies-outside.txt"
+        self.addCleanup(secret.unlink, missing_ok=True)
+        output = self._run_agent(
+            [f"{agent.OUTPUT_COMMAND} {secret}", "hello", ""],
+            responses=["REPLY"],
+        )
+        self.assertIn("outside", output)
+        self.assertFalse(secret.exists())
+        self.assertEqual(self._last_user_prompts(), ["hello"])
+
+    def test_output_command_refuses_a_directory(self) -> None:
+        output = self._run_agent(
+            [f"{agent.OUTPUT_COMMAND} {self.tmpdir.name}", "hello", ""],
+            responses=["REPLY"],
+        )
+        self.assertIn("it is a directory", output)
+        self.assertEqual(self._last_user_prompts(), ["hello"])
+
     def test_search_and_read_can_follow_each_other(self) -> None:
         _ = (Path(self.tmpdir.name) / "a.txt").write_text("alpha\n", encoding="utf-8")
         output = self._run_agent(

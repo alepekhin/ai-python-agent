@@ -13,6 +13,6 @@
     <string name="response_title">Response</string>
     <string name="speak">Speak</string>
     <string name="thinking">Sending…</string>
-    <string name="listening">Listening…</string>
+    <string name="listening">Listening… (3s pause sends)</string>
     <string name="transcribing">Transcribing…</string>
 </resources>
